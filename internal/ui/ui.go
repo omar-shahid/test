@@ -22,6 +22,8 @@ const (
 	screenReceipt
 	screenOrders
 	screenOrderDetail
+	screenBoot       // animated splash shown at launch
+	screenProcessing // animated payment-processing step
 )
 
 // navTabs are the top-level destinations reachable from the nav bar.
@@ -81,8 +83,16 @@ type Model struct {
 	viewing  model.Order
 
 	// transient status line
-	status string
-	isErr  bool
+	status      string
+	isErr       bool
+	statusFrame int // frame the status was set on, for auto-dismiss
+
+	// animation state
+	frame        int // monotonically increasing animation frame
+	bootStart    int // frame the boot splash began
+	payStart     int // frame payment processing began
+	celebrate    int // remaining confetti frames on the receipt
+	timelineFill int // animated fill level of the order-tracking timeline
 }
 
 // New constructs the root model with persisted state loaded from disk.
@@ -99,7 +109,7 @@ func New() Model {
 		store:    s,
 		products: catalog.Products(),
 		st:       newStyles(),
-		screen:   screenDashboard,
+		screen:   screenBoot,
 		prevTab:  screenDashboard,
 		filter:   catalog.Filter{Sort: catalog.SortFeatured},
 		search:   search,
@@ -140,13 +150,14 @@ func (m *Model) applyFilter() {
 	}
 }
 
-// Init implements tea.Model.
-func (m Model) Init() tea.Cmd { return textinput.Blink }
+// Init implements tea.Model and starts the cursor blink and animation loop.
+func (m Model) Init() tea.Cmd { return tea.Batch(textinput.Blink, tick()) }
 
-// flash sets a transient status message.
+// flash sets a transient status message that auto-dismisses after a while.
 func (m *Model) flash(msg string, isErr bool) {
 	m.status = msg
 	m.isErr = isErr
+	m.statusFrame = m.frame
 }
 
 // Update implements tea.Model and dispatches per-screen key handling.
@@ -156,7 +167,28 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.width, m.height = msg.Width, msg.Height
 		return m, nil
 
+	case tickMsg:
+		m.advanceAnim()
+		return m, tick()
+
 	case tea.KeyMsg:
+		// The boot splash can be skipped with any key.
+		if m.screen == screenBoot {
+			if k := msg.String(); k == "ctrl+c" || k == "q" {
+				m.quitting = true
+				return m, tea.Quit
+			}
+			m.enterStore()
+			return m, nil
+		}
+		// Payment processing ignores input while it plays out.
+		if m.screen == screenProcessing {
+			if msg.String() == "ctrl+c" {
+				m.quitting = true
+				return m, tea.Quit
+			}
+			return m, nil
+		}
 		// When the search box is focused it captures most keys.
 		if m.searchOn {
 			return m.updateSearch(msg)
@@ -492,7 +524,10 @@ func (m Model) placeOrder() (tea.Model, tea.Cmd) {
 		m.form[i].Blur()
 	}
 	m.cartCur = 0
-	m.screen = screenReceipt
+	// Play the payment-processing animation; advanceAnim flips us to the
+	// receipt (with confetti) once it finishes.
+	m.screen = screenProcessing
+	m.payStart = m.frame
 	m.flash("", false)
 	return m, nil
 }
@@ -524,6 +559,7 @@ func (m Model) updateOrders(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if m.orderCur < len(m.store.Orders) {
 			m.viewing = m.store.Orders[m.orderCur]
 			m.screen = screenOrderDetail
+			m.timelineFill = 0 // replay the tracking timeline fill animation
 		}
 	}
 	return m, nil

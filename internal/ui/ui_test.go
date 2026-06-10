@@ -3,6 +3,7 @@ package ui
 import (
 	"strings"
 	"testing"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 )
@@ -27,7 +28,10 @@ func newTestModel(t *testing.T) Model {
 	t.Helper()
 	t.Setenv("GAMERSTORE_DATA", t.TempDir()+"/store.json")
 	m := New()
-	return send(m, tea.WindowSizeMsg{Width: 100, Height: 40})
+	m = send(m, tea.WindowSizeMsg{Width: 100, Height: 40})
+	// Skip past the animated boot splash so tests start on the dashboard.
+	m.screen = screenDashboard
+	return m
 }
 
 // TestEveryScreenRenders walks each screen and ensures View never panics
@@ -85,16 +89,56 @@ func TestBrowseAddCheckoutFlow(t *testing.T) {
 		m.form[i].SetValue(v)
 	}
 	m.formCur = fldEmail
-	m = send(m, named(tea.KeyEnter)) // place order
+	m = send(m, named(tea.KeyEnter)) // place order -> processing animation
 
-	if m.screen != screenReceipt {
-		t.Fatalf("expected receipt after order, got %d", m.screen)
+	if m.screen != screenProcessing {
+		t.Fatalf("expected processing after order, got %d", m.screen)
 	}
 	if m.store.Cart.Count() != 0 {
 		t.Errorf("cart should be empty after checkout")
 	}
 	if len(m.store.Orders) != 1 {
 		t.Errorf("expected 1 saved order, got %d", len(m.store.Orders))
+	}
+
+	// Let the payment animation play out; it should land on the receipt.
+	for i := 0; i < payFrames+2; i++ {
+		m = send(m, tickMsg(time.Now()))
+	}
+	if m.screen != screenReceipt {
+		t.Fatalf("expected receipt after processing, got %d", m.screen)
+	}
+	if m.celebrate <= 0 {
+		t.Errorf("expected confetti celebration to be active on receipt")
+	}
+}
+
+// TestBootSplashAutoAdvances confirms the splash animates and then lands on
+// the dashboard once it has played out.
+func TestBootSplashAutoAdvances(t *testing.T) {
+	t.Setenv("GAMERSTORE_DATA", t.TempDir()+"/store.json")
+	m := send(New(), tea.WindowSizeMsg{Width: 100, Height: 40})
+	if m.screen != screenBoot {
+		t.Fatalf("expected to start on boot splash, got %d", m.screen)
+	}
+	if strings.TrimSpace(m.View()) == "" {
+		t.Error("boot splash rendered empty")
+	}
+	for i := 0; i < bootHoldFrames+2; i++ {
+		m = send(m, tickMsg(time.Now()))
+	}
+	if m.screen != screenDashboard {
+		t.Errorf("expected dashboard after boot, got %d", m.screen)
+	}
+}
+
+// TestBootSkippableByKey confirms any key dismisses the splash.
+func TestBootSkippableByKey(t *testing.T) {
+	t.Setenv("GAMERSTORE_DATA", t.TempDir()+"/store.json")
+	m := send(New(), tea.WindowSizeMsg{Width: 100, Height: 40})
+	m = send(m, named(tea.KeyEnter))
+	if m.screen != screenDashboard {
+		t.Errorf("expected key to skip boot to dashboard, got %d", m.screen)
 	}
 }
 

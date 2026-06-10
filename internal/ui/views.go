@@ -29,6 +29,14 @@ func (m Model) View() string {
 		return m.st.dim.Render("\n  Thanks for shopping at GamerStore. GG! 👋\n\n")
 	}
 
+	// Full-screen animated screens render without the nav chrome.
+	switch m.screen {
+	case screenBoot:
+		return m.st.app.Render(m.renderBoot())
+	case screenProcessing:
+		return m.st.app.Render(m.renderProcessing())
+	}
+
 	var b strings.Builder
 	b.WriteString(m.renderHeader())
 	b.WriteString("\n")
@@ -370,19 +378,35 @@ func (m Model) renderCart() string {
 		ship = model.Dollars(c.ShippingCents())
 	}
 	b.WriteString("\n" + m.st.divider.Render(strings.Repeat("─", w-6)) + "\n")
-	b.WriteString(m.summaryLine("Subtotal", model.Dollars(c.Subtotal())))
-	b.WriteString(m.summaryLine("Shipping", ship))
-	b.WriteString(m.summaryLine("Tax (8%)", model.Dollars(c.TaxCents())))
-	b.WriteString(m.st.heroTotal.Render(
-		fmt.Sprintf("  %s %s", pad("TOTAL", 58), model.Dollars(c.Total()))) + "\n")
+	b.WriteString(m.summaryLine(w, "Subtotal", model.Dollars(c.Subtotal())))
+	b.WriteString(m.summaryLine(w, "Shipping", ship))
+	b.WriteString(m.summaryLine(w, "Tax (8%)", model.Dollars(c.TaxCents())))
+	b.WriteString(m.st.heroTotal.Render(rightAlign(w, "TOTAL", model.Dollars(c.Total()))) + "\n")
 
 	return m.st.panel.Width(w - 2).Render(b.String())
 }
 
-// summaryLine renders one right-aligned label/value pair in the cart summary.
-func (m Model) summaryLine(label, value string) string {
-	return m.st.dim.Render(fmt.Sprintf("  %s ", pad(label, 58))) +
-		m.st.text.Render(value) + "\n"
+// summaryLine renders one label/value pair with the value right-aligned to
+// fit the current panel width.
+func (m Model) summaryLine(w int, label, value string) string {
+	return m.st.dim.Render("  "+label) +
+		m.st.text.Render(rightAlignTail(w, label, value)) + "\n"
+}
+
+// rightAlign returns "  label<spaces>value" sized to the panel width.
+func rightAlign(w int, label, value string) string {
+	return "  " + label + rightAlignTail(w, label, value)
+}
+
+// rightAlignTail returns the spacer + value that right-aligns value within
+// the panel content width, given a label already printed on the left.
+func rightAlignTail(w int, label, value string) string {
+	lineW := w - 6 // account for borders, padding and the 2-space indent
+	gap := lineW - len([]rune(label)) - len([]rune(value))
+	if gap < 1 {
+		gap = 1
+	}
+	return strings.Repeat(" ", gap) + value
 }
 
 // renderCheckout draws the shipping form and the order total.
@@ -409,7 +433,7 @@ func (m Model) renderCheckout() string {
 
 	c := &m.store.Cart
 	b.WriteString("\n" + m.st.divider.Render(strings.Repeat("─", w-6)) + "\n")
-	b.WriteString(m.st.dim.Render(fmt.Sprintf("  %s items · ", plural(c.Count(), "item"))) +
+	b.WriteString(m.st.dim.Render("  "+plural(c.Count(), "item")+" · ") +
 		m.st.heroTotal.Render("Order total "+model.Dollars(c.Total())) + "\n\n")
 	b.WriteString(m.st.dim.Render("  Press ") + m.st.helpKey.Render("Enter") +
 		m.st.dim.Render(" on the last field to place your order."))
@@ -423,7 +447,17 @@ func (m Model) renderReceipt() string {
 	o := m.lastOrder
 	var b strings.Builder
 
-	b.WriteString(m.st.status.Render("✓ ORDER CONFIRMED") + "\n\n")
+	// Celebration confetti rains for the first moments after confirmation.
+	if m.celebrate > 0 {
+		b.WriteString(m.renderConfetti(w-4, 2) + "\n")
+	}
+
+	// The title pulses between bold accent colors while celebrating.
+	title := m.st.status.Render("✓ ORDER CONFIRMED")
+	if m.celebrate > 0 && m.frame%2 == 0 {
+		title = m.st.magenta.Bold(true).Render("✦ ORDER CONFIRMED ✦")
+	}
+	b.WriteString(title + "\n\n")
 	b.WriteString(m.st.text.Render("Thanks, "+o.Shipping.Name+"! Your gear is on the way.") + "\n\n")
 	b.WriteString(m.st.dim.Render("Order ID    ") + m.st.accent.Bold(true).Render(o.ID) + "\n")
 	b.WriteString(m.st.dim.Render("Items       ") + m.st.text.Render(fmt.Sprintf("%d", o.ItemCount())) + "\n")
@@ -530,6 +564,9 @@ func (m Model) renderTimeline(o model.Order) string {
 		model.StatusShipped, model.StatusDelivered,
 	}
 	cur := o.Status.Step()
+	if m.timelineFill < cur {
+		cur = m.timelineFill // animated reveal up to the true step
+	}
 	var parts []string
 	for i, s := range stages {
 		dot := "○"
@@ -594,6 +631,131 @@ func (m Model) renderFooter() string {
 		footer += "\n" + st.Render(prefix+m.status)
 	}
 	return footer
+}
+
+// renderBoot draws the animated launch splash: a logo that types itself in,
+// a filling progress bar, a spinner and rotating boot messages.
+func (m Model) renderBoot() string {
+	w := m.contentWidth()
+	elapsed := m.frame - m.bootStart
+	reveal := float64(elapsed) / float64(bootRevealFrames)
+	prog := float64(elapsed) / float64(bootHoldFrames)
+
+	logo := "▰▱  G A M E R S T O R E  ▱▰"
+	runes := []rune(logo)
+	shown := int(reveal * float64(len(runes)))
+	if shown > len(runes) {
+		shown = len(runes)
+	}
+	if shown < 0 {
+		shown = 0
+	}
+	caret := ""
+	if shown < len(runes) && m.frame%2 == 0 {
+		caret = m.st.magenta.Render("▌")
+	}
+	logoLine := m.st.logo.Render(string(runes[:shown])) +
+		m.st.dim.Render(string(runes[shown:])) + caret
+
+	tagline := " "
+	if reveal >= 1 {
+		tagline = m.st.tagline.Render("gaming rigs & gear, straight from the terminal")
+	}
+
+	done, rest := progressBar(prog, 34)
+	bar := m.st.dim.Render("[") + m.st.accent.Render(done) +
+		m.st.dim.Render(rest) + m.st.dim.Render("]")
+
+	bootMsgs := []string{
+		"Spinning up GPUs", "Loading inventory", "Warming the RGB",
+		"Calibrating sensors", "Mounting shopping cart",
+	}
+	status := m.st.magenta.Render(m.spinner()) + " " +
+		m.st.dim.Render(bootMsgs[(m.frame/4)%len(bootMsgs)]+"…")
+	if prog >= 1 {
+		status = m.st.status.Render("✓ Ready") + m.st.dim.Render(" — press any key to enter")
+	}
+
+	block := strings.Join([]string{
+		"", "", logoLine, "", tagline, "", bar, "", status,
+	}, "\n")
+	centered := lipgloss.NewStyle().Width(w).Align(lipgloss.Center).Render(block)
+	return verticalPad(m.height, 11) + centered
+}
+
+// renderProcessing draws the animated payment step: a checklist whose items
+// tick off as the simulated charge proceeds, plus a progress bar.
+func (m Model) renderProcessing() string {
+	w := m.contentWidth()
+	o := m.lastOrder
+	p := m.frame - m.payStart
+
+	steps := []struct {
+		at    int
+		label string
+	}{
+		{2, "Validating cart"},
+		{6, "Authorizing card •••• 4242"},
+		{11, "Charging " + o.Total()},
+		{16, "Reserving stock"},
+		{20, "Booking courier"},
+	}
+
+	lines := []string{m.st.panelTitle.Render("💳 Processing payment"), ""}
+	for _, s := range steps {
+		switch {
+		case p >= s.at:
+			lines = append(lines, m.st.status.Render("  ✓ ")+m.st.text.Render(s.label))
+		case p >= s.at-3:
+			lines = append(lines, m.st.magenta.Render("  "+m.spinner()+" ")+
+				m.st.dim.Render(s.label+"…"))
+		default:
+			lines = append(lines, m.st.dim.Render("  ○ "+s.label))
+		}
+	}
+	done, rest := progressBar(float64(p)/float64(payFrames), 34)
+	lines = append(lines, "",
+		m.st.dim.Render("  [")+m.st.accent.Render(done)+
+			m.st.dim.Render(rest)+m.st.dim.Render("]"))
+
+	panel := m.st.panel.Width(w - 2).BorderForeground(colMagenta).
+		Render(strings.Join(lines, "\n"))
+	centered := lipgloss.NewStyle().Width(w).Align(lipgloss.Center).Render(panel)
+	return verticalPad(m.height, 14) + centered
+}
+
+// renderConfetti builds rows of colorful sparkles whose positions drift with
+// the frame counter, used to celebrate a confirmed order.
+func (m Model) renderConfetti(width, rows int) string {
+	if width < 8 {
+		width = 8
+	}
+	palette := []lipgloss.Color{colMagenta, colNeon, colGreen, colYellow, colRed}
+	var lines []string
+	for r := 0; r < rows; r++ {
+		cells := make([]string, width)
+		for i := range cells {
+			cells[i] = " "
+		}
+		for c := (m.frame*2 + r) % 4; c < width; c += 4 {
+			idx := c + m.frame + r
+			g := confettiGlyphs[idx%len(confettiGlyphs)]
+			col := palette[idx%len(palette)]
+			cells[c] = lipgloss.NewStyle().Foreground(col).Render(g)
+		}
+		lines = append(lines, strings.Join(cells, ""))
+	}
+	return strings.Join(lines, "\n")
+}
+
+// verticalPad returns newlines to vertically center a block of blockHeight
+// rows within a terminal of the given height (no padding when unknown/small).
+func verticalPad(height, blockHeight int) string {
+	pad := (height - blockHeight) / 2
+	if pad <= 0 {
+		return ""
+	}
+	return strings.Repeat("\n", pad)
 }
 
 // keys formats a list of "key action" hints into a single dim line.
